@@ -1,9 +1,12 @@
 [org 0x7c00]    ;bootloader is loaded to 0x7c00 by bios
+[bits 16]
+
 cli             ;stop interrupts
 mov [drive_num], dl
 xor ax, ax      ;set segment registers to 0
 mov ds, ax
 mov ss, ax
+mov es, ax
 mov bp, 0x7c00  ;set tos to 0x7c00
 mov sp, bp
 jmp 0x0000:boot ;set cs register
@@ -18,26 +21,42 @@ boot:
   mov dl, [drive_num]
   mov bx, KERNEL_ADDR;kernel adress
   int 0x13
+
+setup_vbe:
+  mov di, vbe_info_block
+  mov dword [es:di], 'VBE2'
+  mov ah, 0x4f  ;Return VBE Controller Information
+  mov al, 0
+  int 0x10
+
+  test ah, ah
+  jne vba_err
+
   
-  lgdt [GDT_Descriptor]  ;activate protected mode
+
+  jmp activate_protected_mode
+
+vba_err:
+  mov si, vba_err_msg
+  call print
+  jmp halt
+
+activate_protected_mode:
+  lgdt [GDT_Descriptor]  
   mov eax, cr0    
   or al, 1
   mov cr0, eax
 
   jmp CODE_SEG:start_protected_mode
 
-[bits 32]
-start_protected_mode:
-  mov ax, DATA_SEG  ;set segment regsiters to GDT descriptors
-  mov ds, ax
-  mov ss, ax
-  mov es, ax
-  mov fs, ax
-  mov gs, ax
+halt:
+  jmp $
 
-  jmp KERNEL_ADDR
+%include "boot_helper.s"
 
-  jmp $             ;halt
+%include "boot_protected.s"
+
+; ---- DATA ----
 
 drive_num:
   db 0
@@ -45,34 +64,31 @@ drive_num:
 welcome:
   db "Welcome to GokOS!", 0
 
-GDT_Start:
-  null_descriptor:
-    dd 0
-    dd 0
-  code_descriptor:
-    dw 0xffff
-    dw 0
-    db 0
-    db 10011010b
-    db 11001111b
-    db 0
-  data_descriptor:
-    dw 0xffff
-    dw 0
-    db 0
-    db 10010010b
-    db 11001111b
-    db 0
-GDT_End:
+vba_err_msg:
+  db "An error occured with vba!", 0
 
-GDT_Descriptor:
-  dw GDT_End - GDT_Start - 1
-  dd GDT_Start
-
-CODE_SEG equ code_descriptor - GDT_Start
-DATA_SEG equ data_descriptor - GDT_Start
+%include "boot_gdt.s"
 
 KERNEL_ADDR equ 0x1000
 
 times 510 -($ - $$) db 0 ; bootsector is 512 bytes
 db 0x55, 0xaa
+
+
+struc VbeInfoBlock
+  .VbeSignature       resb 4    ; VBE Signature
+  .VbeVersion         resw 1    ; VBE Version
+  .OemStringPtr       resd 1    ; VbeFarPtr to OEM String
+  .Capabilities       resd 1    ; Capabilities of graphics controller
+  .VideoModePtr       resd 1    ; VbeFarPtr to VideoModeList
+  .TotalMemory        resw 1    ; Number of 64kb memory blocks
+  .OemSoftwareRev     resw 1    ; VBE implementation Software revision
+  .OemVendorNamePtr   resd 1    ; VbeFarPtr to Vendor Name String
+  .OemProductNamePtr  resd 1    ; VbeFarPtr to Product Name String
+  .OemProductRevPtr   resd 1    ; VbeFarPtr to Product Revision String
+  .Reserved           resb 222  ; Reserved for VBE implementation scratch
+  .OemData            resb 256  ; Data Area for OEM Strings
+endstruc
+
+section .bss
+vbe_info_block: resb VbeInfoBlock_size
